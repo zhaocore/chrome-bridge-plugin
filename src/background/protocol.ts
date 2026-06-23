@@ -31,7 +31,9 @@ export const DEFAULT_WS_URLS = ACTIVE_WS_PORTS.map(
 export const DEFAULT_WS_URL = DEFAULT_WS_URLS[0];
 export const PORT_SCAN_TIMEOUT_MS = 1_000;
 export const RECONNECT_ALARM = 'webbridge-lite-reconnect';
+export const HEALTHCHECK_ALARM = 'webbridge-lite-healthcheck';
 export const RECONNECT_DELAY_MS = 5_000;
+export const HEALTHCHECK_INTERVAL_MINUTES = 0.5;
 
 export const STORAGE_KEYS = {
   shouldReconnect: 'webbridge_lite_should_reconnect',

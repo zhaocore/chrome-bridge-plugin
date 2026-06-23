@@ -1,4 +1,4 @@
-import { RECONNECT_ALARM } from './protocol';
+import { HEALTHCHECK_ALARM, RECONNECT_ALARM } from './protocol';
 import { executeTool, registerTools } from './tools';
 import { BridgeSocket } from './wsClient';
 
@@ -6,11 +6,26 @@ registerTools();
 
 const bridge = new BridgeSocket(executeTool);
 
+void chrome.action.setIcon({
+  path: {
+    16: 'icons/disconnected-16.png',
+    32: 'icons/disconnected-32.png',
+    48: 'icons/disconnected-48.png',
+    128: 'icons/disconnected-128.png'
+  }
+});
+
 void bridge.reconnectIfNeeded();
+void bridge.startHealthcheck();
 
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) {
     void bridge.reconnectIfNeeded();
+    return;
+  }
+
+  if (alarm.name === HEALTHCHECK_ALARM) {
+    void bridge.handleHealthcheckAlarm();
   }
 });
 
