@@ -4,7 +4,7 @@
 
 ```text
 local daemon
-  <-> ws://127.0.0.1:10086/ws
+  <-> ws://127.0.0.1:10089/ws
 Chrome extension background service worker
   <-> chrome.debugger / Chrome DevTools Protocol
 active Chrome tab
