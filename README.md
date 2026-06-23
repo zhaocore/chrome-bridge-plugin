@@ -1,6 +1,6 @@
-# WebBridge Lite
+# Chrome Bridge
 
-这是一个用 TypeScript + Vite 写的 Chrome MV3 插件示例，用来复刻前面分析到的 Kimi WebBridge 核心链路：
+这是一个用 TypeScript + Vite 写的 Chrome MV3 插件示例，用来实现 Chrome Bridge 的核心链路：
 
 ```text
 local daemon
@@ -39,7 +39,7 @@ active Chrome tab
 ## 开发
 
 ```bash
-cd extensions/kimi-webbridge-lite
+cd chrome-bridge-plugin
 npm install
 npm run typecheck
 npm run build

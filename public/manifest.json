@@ -1,6 +1,6 @@
 {
   "manifest_version": 3,
-  "name": "WebBridge Lite",
+  "name": "ChromeBridge",
   "description": "A small TS/Vite browser bridge that accepts tool calls over WebSocket and executes them through Chrome DevTools Protocol.",
   "version": "0.1.0",
   "icons": {

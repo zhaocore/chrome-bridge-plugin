@@ -123,7 +123,7 @@ export class BridgeSocket {
         this.send({
           type: 'hello',
           payload: {
-            extensionName: 'webbridge-lite',
+            extensionName: 'chrome-bridge-lite',
             extensionVersion: chrome.runtime.getManifest().version
           }
         });
@@ -133,7 +133,7 @@ export class BridgeSocket {
         try {
           this.handleMessage(JSON.parse(String(event.data)) as BridgeMessage);
         } catch (error) {
-          console.error('[webbridge-lite] invalid ws message', error);
+          console.error('[chrome-bridge-lite] invalid ws message', error);
         }
       });
 
@@ -149,12 +149,12 @@ export class BridgeSocket {
       });
 
       socket.addEventListener('error', (error) => {
-        console.error('[webbridge-lite] websocket error', error);
+        console.error('[chrome-bridge-lite] websocket error', error);
       });
     } catch (error) {
       this.state = 'disconnected';
       void this.updateActionIcon(false);
-      console.error('[webbridge-lite] websocket connect failed', error);
+      console.error('[chrome-bridge-lite] websocket connect failed', error);
       if (this.shouldReconnect) {
         this.scheduleReconnect();
       }
@@ -328,7 +328,7 @@ export class BridgeSocket {
         void this.handleToolCall(message);
         return;
       default:
-        console.log('[webbridge-lite] unhandled ws message', message.type);
+        console.log('[chrome-bridge-lite] unhandled ws message', message.type);
     }
   }
 
