@@ -1,6 +1,8 @@
 import {
   BridgeMessage,
   DEFAULT_WS_URL,
+  DEFAULT_WS_URLS,
+  PORT_SCAN_TIMEOUT_MS,
   RECONNECT_ALARM,
   RECONNECT_DELAY_MS,
   STORAGE_KEYS,
@@ -17,6 +19,7 @@ export class BridgeSocket {
   private shouldReconnect = false;
   private reconnectTimer: ReturnType<typeof globalThis.setTimeout> | null = null;
   private isDisconnecting = false;
+  private autoPortDiscovery = true;
 
   constructor(private readonly executeTool: ToolExecutor) {}
 
@@ -29,7 +32,8 @@ export class BridgeSocket {
   }
 
   async connect(url?: string): Promise<void> {
-    if (url && url !== this.currentUrl && this.state !== 'disconnected') {
+    const autoPortDiscovery = !url;
+    if (!autoPortDiscovery && url !== this.currentUrl && this.state !== 'disconnected') {
       await this.disconnect();
     }
 
@@ -37,17 +41,26 @@ export class BridgeSocket {
       return;
     }
 
-    const targetUrl = url || this.currentUrl || DEFAULT_WS_URL;
+    const targetUrl = autoPortDiscovery ? await this.findAvailableDefaultUrl() : url;
+    await this.openSocket(targetUrl, autoPortDiscovery);
+  }
+
+  private async openSocket(targetUrl: string, autoPortDiscovery: boolean): Promise<void> {
     this.currentUrl = targetUrl;
     this.shouldReconnect = true;
     this.isDisconnecting = false;
+    this.autoPortDiscovery = autoPortDiscovery;
     this.state = 'connecting';
 
     await chrome.storage.session.set({
       [STORAGE_KEYS.shouldReconnect]: true,
-      [STORAGE_KEYS.wsUrl]: targetUrl
+      [STORAGE_KEYS.wsUrl]: targetUrl,
+      [STORAGE_KEYS.autoPortDiscovery]: autoPortDiscovery
     });
-    await chrome.storage.local.set({ [STORAGE_KEYS.localUrl]: targetUrl });
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.localUrl]: targetUrl,
+      [STORAGE_KEYS.autoPortDiscovery]: autoPortDiscovery
+    });
 
     try {
       const socket = new WebSocket(targetUrl);
@@ -122,22 +135,49 @@ export class BridgeSocket {
 
     const session = await chrome.storage.session.get([
       STORAGE_KEYS.shouldReconnect,
-      STORAGE_KEYS.wsUrl
+      STORAGE_KEYS.wsUrl,
+      STORAGE_KEYS.autoPortDiscovery
     ]);
     const shouldReconnect = session[STORAGE_KEYS.shouldReconnect] === true;
     const sessionUrl = session[STORAGE_KEYS.wsUrl];
+    const sessionAutoPortDiscovery =
+      session[STORAGE_KEYS.autoPortDiscovery] === true ||
+      (session[STORAGE_KEYS.autoPortDiscovery] !== false &&
+        typeof sessionUrl === 'string' &&
+        DEFAULT_WS_URLS.includes(sessionUrl));
+
+    if (shouldReconnect && sessionAutoPortDiscovery) {
+      await this.connect();
+      return;
+    }
 
     if (shouldReconnect && typeof sessionUrl === 'string') {
       await this.connect(sessionUrl);
       return;
     }
 
-    const local = await chrome.storage.local.get([STORAGE_KEYS.localUrl]);
+    const local = await chrome.storage.local.get([
+      STORAGE_KEYS.localUrl,
+      STORAGE_KEYS.autoPortDiscovery
+    ]);
     const localUrl = local[STORAGE_KEYS.localUrl];
-    await this.connect(typeof localUrl === 'string' ? localUrl : DEFAULT_WS_URL);
+    const localAutoPortDiscovery =
+      local[STORAGE_KEYS.autoPortDiscovery] === true ||
+      (local[STORAGE_KEYS.autoPortDiscovery] !== false &&
+        (typeof localUrl !== 'string' || DEFAULT_WS_URLS.includes(localUrl)));
+
+    if (localAutoPortDiscovery) {
+      await this.connect();
+      return;
+    }
+
+    await this.connect(typeof localUrl === 'string' ? localUrl : undefined);
   }
 
-  async testConnection(url: string): Promise<{ ok: true } | { ok: false; reason: string }> {
+  async testConnection(
+    url: string,
+    timeoutMs = 5_000
+  ): Promise<{ ok: true } | { ok: false; reason: string }> {
     return new Promise((resolve) => {
       let socket: WebSocket;
 
@@ -154,7 +194,7 @@ export class BridgeSocket {
         resolved = true;
         socket.close();
         resolve({ ok: false, reason: 'timeout' });
-      }, 5_000);
+      }, timeoutMs);
 
       socket.addEventListener('open', () => {
         if (resolved) return;
@@ -175,10 +215,22 @@ export class BridgeSocket {
   }
 
   private scheduleReconnect(): void {
+    this.clearReconnectTimer();
     this.reconnectTimer = globalThis.setTimeout(() => {
-      void this.connect(this.currentUrl);
+      void this.connect(this.autoPortDiscovery ? undefined : this.currentUrl);
     }, RECONNECT_DELAY_MS);
     void chrome.alarms.create(RECONNECT_ALARM, { delayInMinutes: 1 });
+  }
+
+  private async findAvailableDefaultUrl(): Promise<string> {
+    for (const candidateUrl of DEFAULT_WS_URLS) {
+      const result = await this.testConnection(candidateUrl, PORT_SCAN_TIMEOUT_MS);
+      if (result.ok) {
+        return candidateUrl;
+      }
+    }
+
+    return DEFAULT_WS_URL;
   }
 
   private clearReconnectTimer(): void {

@@ -1,10 +1,42 @@
-export const DEFAULT_WS_URL = 'ws://127.0.0.1:10086/ws';
+const DEFAULT_WS_PORT_RANGE = { start: 10089, end: 10089 } as const;
+const DEFAULT_WS_HOST = '127.0.0.1';
+const DEFAULT_WS_PATH = '/ws';
+
+function createPortRange(start: number, end: number): number[] {
+  return Array.from({ length: end - start + 1 }, (_, index) => start + index);
+}
+
+function parsePortList(value: unknown): number[] {
+  if (typeof value !== 'string' || !value.trim()) {
+    return [];
+  }
+
+  const rawPorts = value.trim().replace(/^\[/, '').replace(/\]$/, '').split(',');
+  const ports = rawPorts
+    .map((port) => Number(port.trim()))
+    .filter((port) => Number.isInteger(port) && port > 0 && port <= 65_535);
+
+  return [...new Set(ports)];
+}
+
+export const DEFAULT_WS_PORTS = createPortRange(
+  DEFAULT_WS_PORT_RANGE.start,
+  DEFAULT_WS_PORT_RANGE.end
+);
+export const WS_PORTS = parsePortList(import.meta.env.VITE_WS_PORTS);
+export const ACTIVE_WS_PORTS = WS_PORTS.length > 0 ? WS_PORTS : DEFAULT_WS_PORTS;
+export const DEFAULT_WS_URLS = ACTIVE_WS_PORTS.map(
+  (port) => `ws://${DEFAULT_WS_HOST}:${port}${DEFAULT_WS_PATH}`
+);
+export const DEFAULT_WS_URL = DEFAULT_WS_URLS[0];
+export const PORT_SCAN_TIMEOUT_MS = 1_000;
 export const RECONNECT_ALARM = 'webbridge-lite-reconnect';
 export const RECONNECT_DELAY_MS = 5_000;
 
 export const STORAGE_KEYS = {
   shouldReconnect: 'webbridge_lite_should_reconnect',
   wsUrl: 'webbridge_lite_ws_url',
+  autoPortDiscovery: 'webbridge_lite_auto_port_discovery',
   localUrl: 'webbridge_lite_local_url'
 } as const;
 

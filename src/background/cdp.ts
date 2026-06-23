@@ -1,3 +1,5 @@
+/// <reference types="chrome" />
+
 const attachedTabIds = new Set<number>();
 
 let activeAttachedTabId: number | null = null;

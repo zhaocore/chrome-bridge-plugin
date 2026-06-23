@@ -1,6 +1,5 @@
 import './style.css';
-
-const DEFAULT_URL = 'ws://127.0.0.1:10086/ws';
+import { DEFAULT_WS_URL } from '../background/protocol';
 
 const statusEl = document.querySelector<HTMLParagraphElement>('#status')!;
 const detailEl = document.querySelector<HTMLPreElement>('#detail')!;
@@ -30,7 +29,7 @@ function sendMessage<T>(message: Record<string, unknown>): Promise<T> {
 }
 
 function normalizeUrl(): string {
-  const url = urlInput.value.trim() || DEFAULT_URL;
+  const url = urlInput.value.trim() || DEFAULT_WS_URL;
   if (!/^wss?:\/\//.test(url)) {
     throw new Error('地址必须以 ws:// 或 wss:// 开头');
   }
@@ -56,7 +55,7 @@ async function refreshStatus(): Promise<void> {
   if (status.serverUrl) {
     urlInput.value = status.serverUrl;
   } else if (!urlInput.value) {
-    urlInput.value = DEFAULT_URL;
+    urlInput.value = DEFAULT_WS_URL;
   }
   renderDetail(status);
 }
