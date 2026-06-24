@@ -1,3 +1,11 @@
+/**
+ * Popup 弹窗样式
+ *
+ * 定义插件弹出窗口的布局、颜色、按钮和状态指示器样式。
+ * 窗口宽度固定 360px，采用 Material Design 风格配色。
+ */
+
+/* 全局根变量：字体和背景色 */
 :root {
   color: #202124;
   background: #f7f8fa;
@@ -15,6 +23,7 @@
   box-sizing: border-box;
 }
 
+/* 弹窗主体宽度 */
 body {
   width: 360px;
   margin: 0;
@@ -38,6 +47,7 @@ h1 {
   font-weight: 650;
 }
 
+/* 状态指示器：默认灰色 */
 #status {
   min-width: 72px;
   margin: 0;
@@ -49,11 +59,13 @@ h1 {
   text-align: center;
 }
 
+/* 状态指示器：已连接（绿色） */
 #status[data-state="connected"] {
   background: #daf5e6;
   color: #116329;
 }
 
+/* 状态指示器：错误（红色） */
 #status[data-state="error"] {
   background: #fde2e1;
   color: #a50e0e;
@@ -83,6 +95,7 @@ input:focus {
   outline: 2px solid rgb(26 115 232 / 18%);
 }
 
+/* 警告提示框 */
 .warning {
   margin: 12px 0;
   border-left: 3px solid #fbbc04;
@@ -93,6 +106,7 @@ input:focus {
   line-height: 1.5;
 }
 
+/* 操作按钮区：三列等宽网格布局 */
 .actions {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -121,6 +135,7 @@ button:disabled {
   opacity: 0.58;
 }
 
+/* 详情区域：显示 JSON 格式的状态/测试结果 */
 #detail {
   max-height: 160px;
   margin: 12px 0 0;

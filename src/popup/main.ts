@@ -1,6 +1,16 @@
+/**
+ * Popup 页面入口模块
+ *
+ * 管理插件弹出窗口的 UI 交互：
+ * - 显示连接状态和服务器 URL
+ * - 测试/连接/断开 WebSocket 连接
+ * - 定期刷新连接状态
+ */
+
 import './style.css';
 import { DEFAULT_WS_URL } from '../background/protocol';
 
+// 获取 DOM 元素引用
 const statusEl = document.querySelector<HTMLParagraphElement>('#status')!;
 const detailEl = document.querySelector<HTMLPreElement>('#detail')!;
 const urlInput = document.querySelector<HTMLInputElement>('#server-url')!;
@@ -12,22 +22,26 @@ if (!statusEl || !detailEl || !urlInput || !testButton || !connectButton || !dis
   throw new Error('Popup DOM is incomplete.');
 }
 
+/** GET_STATUS 消息的响应类型 */
 type StatusResponse = {
   connected?: boolean;
   serverUrl?: string;
   error?: string;
 };
 
+/** TEST_CONNECTION 消息的响应类型 */
 type TestResponse = {
   ok?: boolean;
   reason?: string;
   error?: string;
 };
 
+/** 向 background service worker 发送消息 */
 function sendMessage<T>(message: Record<string, unknown>): Promise<T> {
   return chrome.runtime.sendMessage(message) as Promise<T>;
 }
 
+/** 读取输入框中的 URL 并校验协议前缀，为空时使用默认 URL */
 function normalizeUrl(): string {
   const url = urlInput.value.trim() || DEFAULT_WS_URL;
   if (!/^wss?:\/\//.test(url)) {
@@ -36,10 +50,12 @@ function normalizeUrl(): string {
   return url;
 }
 
+/** 将值格式化为 JSON 字符串并显示在详情区域 */
 function renderDetail(value: unknown): void {
   detailEl.textContent = JSON.stringify(value, null, 2);
 }
 
+/** 查询并刷新连接状态显示 */
 async function refreshStatus(): Promise<void> {
   const status = await sendMessage<StatusResponse>({ type: 'GET_STATUS' });
   if (status.error) {
@@ -60,6 +76,7 @@ async function refreshStatus(): Promise<void> {
   renderDetail(status);
 }
 
+// 测试连接按钮：测试指定 URL 的 WebSocket 可达性
 testButton.addEventListener('click', async () => {
   try {
     const url = normalizeUrl();
@@ -78,6 +95,7 @@ testButton.addEventListener('click', async () => {
   }
 });
 
+// 连接按钮：建立 WebSocket 连接
 connectButton.addEventListener('click', async () => {
   try {
     const url = normalizeUrl();
@@ -92,6 +110,7 @@ connectButton.addEventListener('click', async () => {
   }
 });
 
+// 断开按钮：断开 WebSocket 连接
 disconnectButton.addEventListener('click', async () => {
   disconnectButton.disabled = true;
   await sendMessage({ type: 'DISCONNECT' });
@@ -99,6 +118,7 @@ disconnectButton.addEventListener('click', async () => {
   disconnectButton.disabled = false;
 });
 
+// 初始化时刷新一次状态，并设置 2 秒间隔定时刷新
 void refreshStatus();
 globalThis.setInterval(() => {
   void refreshStatus();

@@ -1,11 +1,21 @@
+/**
+ * Service Worker 入口模块
+ *
+ * 负责初始化工具注册、WebSocket 连接管理、
+ * 定时器（重连/健康检查）监听，以及 popup 页面的消息处理。
+ */
+
 import { HEALTHCHECK_ALARM, RECONNECT_ALARM } from './protocol';
 import { executeTool, registerTools } from './tools';
 import { BridgeSocket } from './wsClient';
 
+// 注册所有内置工具
 registerTools();
 
+// 创建 WebSocket 桥接实例，绑定工具执行回调
 const bridge = new BridgeSocket(executeTool);
 
+// 初始化时设置未连接状态的图标
 void chrome.action.setIcon({
   path: {
     16: 'icons/disconnected-16.png',
@@ -15,9 +25,12 @@ void chrome.action.setIcon({
   }
 });
 
+// 启动时尝试恢复连接（如果之前设置了自动重连）
 void bridge.reconnectIfNeeded();
+// 启动定期健康检查
 void bridge.startHealthcheck();
 
+// 监听定时器事件：重连和健康检查
 chrome.alarms.onAlarm.addListener((alarm) => {
   if (alarm.name === RECONNECT_ALARM) {
     void bridge.reconnectIfNeeded();
@@ -29,6 +42,7 @@ chrome.alarms.onAlarm.addListener((alarm) => {
   }
 });
 
+// 监听来自 popup 页面的消息，支持状态查询、连接/断开、测试连接和生成连接
 chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
   void (async () => {
     try {

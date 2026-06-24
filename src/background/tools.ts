@@ -1,3 +1,12 @@
+/**
+ * 工具实现模块
+ *
+ * 定义并注册所有可供服务端调用的浏览器操作工具，
+ * 包括导航、标签页管理、页面求值、网络抓包、无障碍快照、
+ * 点击/填充/键盘输入、截图、PDF 导出、文件上传等。
+ * 每个工具实现 Tool 接口，通过 registerTools() 统一注册。
+ */
+
 import {
   attachToTab,
   getActiveAttachedTabId,
@@ -19,6 +28,8 @@ import {
 // CDP responses are method-dependent and intentionally dynamic at this boundary.
 // eslint-disable-next-line @typescript-eslint/no-explicit-any
 type CdpObject = Record<string, any>;
+
+/** 无障碍树节点结构 */
 type AxNode = {
   nodeId: string;
   childIds?: string[];
@@ -29,18 +40,26 @@ type AxNode = {
   backendDOMNodeId?: number;
 };
 
+/** 已注册的工具映射表 */
 const tools = new Map<string, Tool>();
+/** 会话到标签页分组 ID 的映射 */
 const groupIdsBySession = new Map<string, number>();
+/** 会话到分组标题的映射 */
 const groupTitlesBySession = new Map<string, string>();
+/** 可用的标签页分组颜色列表 */
 const groupColors = ['green', 'yellow', 'cyan', 'orange', 'pink', 'grey'] as const;
+/** 下一个分组颜色的索引（循环使用） */
 let nextGroupColor = 0;
 
+/** 无障碍元素引用表：ref ID 到 DOM 节点信息的映射 */
 const accessibleRefs = new Map<
   string,
   { backendDOMNodeId: number; role: string; name: string }
 >();
+/** 下一个可访问性引用的自增 ID */
 let nextRefId = 1;
 
+/** 需要生成 ref 的交互式角色集合 */
 const interestingRoles = new Set([
   'button',
   'link',
@@ -61,10 +80,14 @@ const interestingRoles = new Set([
   'treeitem'
 ]);
 
+/** 已启用网络抓包的标签页集合 */
 const networkEnabledTabs = new Set<number>();
+/** 每个标签页的网络请求记录：tabId -> (requestId -> 请求详情) */
 const networkRequests = new Map<number, Map<string, CdpObject>>();
+/** CDP 网络事件监听器是否已安装 */
 let networkListenerInstalled = false;
 
+/** 注册所有内置工具到 tools 映射表 */
 export function registerTools(): void {
   [
     new NavigateTool(),
@@ -87,6 +110,14 @@ export function registerTools(): void {
   ].forEach((tool) => tools.set(tool.name, tool));
 }
 
+/**
+ * 按名称执行工具。
+ * 如果参数中包含 _tabId（且不是 close_tab/list_tabs/close_session），
+ * 会先附加到指定标签页再执行工具。
+ * @param name 工具名称
+ * @param args 工具参数
+ * @returns 工具执行结果
+ */
 export async function executeTool(name: string, args: ToolArgs): Promise<ToolResult> {
   const tool = tools.get(name);
   if (!tool) {
@@ -107,6 +138,7 @@ export async function executeTool(name: string, args: ToolArgs): Promise<ToolRes
   return tool.execute(args);
 }
 
+/** 附加到当前目标标签页并返回标签页对象 */
 async function attachCurrentTab(): Promise<chrome.tabs.Tab> {
   const tab = await getTargetTab();
   if (!tab.id) {
@@ -117,6 +149,14 @@ async function attachCurrentTab(): Promise<chrome.tabs.Tab> {
   return tab;
 }
 
+/**
+ * 将标签页归入会话对应的标签组。
+ * 如果会话已有分组则直接加入；否则查找或创建新分组。
+ * 分组失败不影响工具执行（仅为便利功能）。
+ * @param tabId 标签页 ID
+ * @param session 会话标识
+ * @param title 分组标题（可选）
+ */
 async function groupTab(tabId: number, session: string, title?: string): Promise<void> {
   try {
     const existingGroupId = groupIdsBySession.get(session);
@@ -148,6 +188,7 @@ async function groupTab(tabId: number, session: string, title?: string): Promise
   }
 }
 
+/** 等待标签页加载完成，超时默认 30 秒 */
 function waitForLoad(tabId: number, timeoutMs = 30_000): Promise<void> {
   return new Promise((resolve, reject) => {
     const isLoaded = (tab: chrome.tabs.Tab): boolean =>
@@ -177,6 +218,7 @@ function waitForLoad(tabId: number, timeoutMs = 30_000): Promise<void> {
   });
 }
 
+/** 将 URL 或主机名转换为 Chrome 扩展匹配模式（如 *://example.com/*） */
 function patternFromUrl(input: string): string {
   if (input.includes('*')) return input;
   try {
@@ -186,6 +228,7 @@ function patternFromUrl(input: string): string {
   }
 }
 
+/** 判断 URL 的主机名是否与给定模式匹配 */
 function sameHost(url: string | undefined, pattern: string): boolean {
   if (!url) return false;
   try {
@@ -196,26 +239,31 @@ function sameHost(url: string | undefined, pattern: string): boolean {
   }
 }
 
+/** 清空无障碍元素引用表 */
 function resetRefs(): void {
   accessibleRefs.clear();
   nextRefId = 1;
 }
 
+/** 注册一个无障碍元素引用，返回形如 @e1 的引用标识 */
 function addRef(backendDOMNodeId: number, role: string, name: string): string {
   const ref = `e${nextRefId++}`;
   accessibleRefs.set(ref, { backendDOMNodeId, role, name });
   return `@${ref}`;
 }
 
+/** 根据引用标识（@e1 或 e1）查找对应的 DOM 节点信息 */
 function getRef(selector: string): { backendDOMNodeId: number; role: string; name: string } | undefined {
   const ref = selector.startsWith('@') ? selector.slice(1) : selector;
   return accessibleRefs.get(ref);
 }
 
+/** 判断字符串是否为无障碍引用格式（@e1 或 e1） */
 function isRef(selector: string): boolean {
   return /^@?e\d+$/.test(selector);
 }
 
+/** 通过 CSS 选择器在页面中查找元素，返回其 CDP objectId */
 async function objectIdFromSelector(selector: string, toolName: string): Promise<string> {
   const result = await sendCdp<CdpObject>('Runtime.evaluate', {
     expression: `document.querySelector(${JSON.stringify(selector)})`,
@@ -233,6 +281,7 @@ async function objectIdFromSelector(selector: string, toolName: string): Promise
   return result.result.objectId;
 }
 
+/** 通过无障碍引用查找元素，返回其 CDP objectId */
 async function objectIdFromRef(selector: string, toolName: string): Promise<string> {
   const ref = getRef(selector);
   if (!ref) {
@@ -250,12 +299,14 @@ async function objectIdFromRef(selector: string, toolName: string): Promise<stri
   return result.object.objectId;
 }
 
+/** 根据选择器或引用获取元素的 CDP objectId（自动判断类型） */
 async function objectIdForSelectorOrRef(selector: string, toolName: string): Promise<string> {
   return isRef(selector)
     ? objectIdFromRef(selector, toolName)
     : objectIdFromSelector(selector, toolName);
 }
 
+/** navigate 工具：导航到指定 URL，支持在新标签页或当前标签页中打开 */
 class NavigateTool implements Tool {
   name = 'navigate';
 
@@ -302,6 +353,7 @@ class NavigateTool implements Tool {
   }
 }
 
+/** find_tab 工具：查找匹配 URL 的已打开标签页并附加 debugger */
 class FindTabTool implements Tool {
   name = 'find_tab';
 
@@ -333,6 +385,7 @@ class FindTabTool implements Tool {
   }
 }
 
+/** evaluate 工具：在当前标签页中执行 JavaScript 表达式并返回结果 */
 class EvaluateTool implements Tool {
   name = 'evaluate';
 
@@ -355,6 +408,7 @@ class EvaluateTool implements Tool {
   }
 }
 
+/** network 工具：网络请求抓包，支持 start/stop/list/detail 子命令 */
 class NetworkTool implements Tool {
   name = 'network';
 
@@ -478,6 +532,7 @@ class NetworkTool implements Tool {
   }
 }
 
+/** snapshot 工具：获取页面的无障碍树快照，为交互式元素生成 ref 引用 */
 class SnapshotTool implements Tool {
   name = 'snapshot';
 
@@ -540,6 +595,7 @@ class SnapshotTool implements Tool {
   }
 }
 
+/** click 工具：点击指定元素（支持 CSS 选择器或 ref 引用） */
 class ClickTool implements Tool {
   name = 'click';
 
@@ -581,6 +637,7 @@ class ClickTool implements Tool {
   }
 }
 
+/** fill 工具：在输入框中填充值并触发 input/change 事件 */
 class FillTool implements Tool {
   name = 'fill';
 
@@ -615,6 +672,7 @@ class FillTool implements Tool {
   }
 }
 
+/** mouse_click 工具：模拟鼠标在元素中心位置的点击（通过 CDP Input 事件） */
 class MouseClickTool implements Tool {
   name = 'mouse_click';
 
@@ -665,6 +723,7 @@ class MouseClickTool implements Tool {
   }
 }
 
+/** cdp 工具：直接发送任意 CDP 命令到当前标签页 */
 class CdpTool implements Tool {
   name = 'cdp';
 
@@ -676,6 +735,7 @@ class CdpTool implements Tool {
   }
 }
 
+/** key_type 工具：通过 CDP Input.insertText 直接插入文本 */
 class KeyTypeTool implements Tool {
   name = 'key_type';
 
@@ -687,6 +747,7 @@ class KeyTypeTool implements Tool {
   }
 }
 
+/** 按键规格：键名、代码、虚拟键码和可选的文本 */
 type KeySpec = {
   key: string;
   code: string;
@@ -694,6 +755,7 @@ type KeySpec = {
   text?: string;
 };
 
+/** 修饰键规格：位掩码、键名、代码和虚拟键码 */
 const modifierSpecs = {
   alt: { bit: 1, key: 'Alt', code: 'AltLeft', vkc: 18 },
   ctrl: { bit: 2, key: 'Control', code: 'ControlLeft', vkc: 17 },
@@ -703,6 +765,7 @@ const modifierSpecs = {
   shift: { bit: 8, key: 'Shift', code: 'ShiftLeft', vkc: 16 }
 } as const;
 
+/** 特殊按键名到 KeySpec 的映射表 */
 const keySpecs: Record<string, KeySpec> = {
   enter: { key: 'Enter', code: 'Enter', vkc: 13, text: '\r' },
   return: { key: 'Enter', code: 'Enter', vkc: 13, text: '\r' },
@@ -722,6 +785,7 @@ const keySpecs: Record<string, KeySpec> = {
   pagedown: { key: 'PageDown', code: 'PageDown', vkc: 34 }
 };
 
+/** 将按键字符串解析为 KeySpec，支持特殊键、F 键、字母和数字 */
 function parseKey(raw: string): KeySpec {
   const key = raw.toLowerCase();
   if (keySpecs[key]) return keySpecs[key];
@@ -746,6 +810,7 @@ function parseKey(raw: string): KeySpec {
   throw new Error(`send_keys: unknown key "${raw}"`);
 }
 
+/** send_keys 工具：发送组合键（如 Ctrl+Enter），支持修饰键和重复次数 */
 class SendKeysTool implements Tool {
   name = 'send_keys';
 
@@ -825,6 +890,7 @@ class SendKeysTool implements Tool {
   }
 }
 
+/** screenshot 工具：截取页面或指定元素的截图（PNG/JPEG） */
 class ScreenshotTool implements Tool {
   name = 'screenshot';
 
@@ -866,6 +932,7 @@ class ScreenshotTool implements Tool {
   }
 }
 
+/** 纸张尺寸映射表（宽 × 高，单位英寸） */
 const paperSizes: Record<string, [number, number]> = {
   letter: [8.5, 11],
   legal: [8.5, 14],
@@ -874,6 +941,7 @@ const paperSizes: Record<string, [number, number]> = {
   tabloid: [11, 17]
 };
 
+/** save_as_pdf 工具：将当前页面导出为 PDF */
 class SaveAsPdfTool implements Tool {
   name = 'save_as_pdf';
 
@@ -909,6 +977,7 @@ class SaveAsPdfTool implements Tool {
   }
 }
 
+/** upload 工具：向文件输入元素设置本地文件路径 */
 class UploadTool implements Tool {
   name = 'upload';
 
@@ -939,6 +1008,7 @@ class UploadTool implements Tool {
   }
 }
 
+/** close_tab 工具：关闭指定标签页 */
 class CloseTabTool implements Tool {
   name = 'close_tab';
 
@@ -957,6 +1027,7 @@ class CloseTabTool implements Tool {
   }
 }
 
+/** list_tabs 工具：列出指定标签页的信息（URL、标题、分组等） */
 class ListTabsTool implements Tool {
   name = 'list_tabs';
 
@@ -996,6 +1067,7 @@ class ListTabsTool implements Tool {
   }
 }
 
+/** close_session 工具：关闭会话关联的所有标签页 */
 class CloseSessionTool implements Tool {
   name = 'close_session';
 
