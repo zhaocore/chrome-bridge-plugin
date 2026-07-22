@@ -122,15 +122,39 @@ npm run typecheck
 npm run build
 ```
 
+> The project uses pnpm. Replace `npm` with `pnpm` if you have it installed.
+
 Useful commands:
 
 ```bash
 npm run dev       # build in watch mode
 npm run lint
-npm run zip
+npm run zip       # pack dist/ into release/chrome-bridge-v0.1.0.zip
+npm run crx       # pack dist/ into a signed .crx (requires release/key.pem)
 ```
 
 Build output is written to `dist/`.
+
+### Building a `.crx` file
+
+The `crx` script uses [crx3](https://www.npmjs.com/package/crx3) to produce a
+signed Chrome extension package:
+
+```bash
+npm run build
+npm run crx
+```
+
+On the first run, `release/key.pem` does not exist yet. You can generate it
+with OpenSSL and then build the `.crx`:
+
+```bash
+openssl genrsa -out release/key.pem 2048
+npm run crx
+```
+
+The output file is `release/chrome-bridge-v0.1.0.crx`. Keep `release/key.pem`
+private — it is the extension's signing key and must not be committed.
 
 ## Load in Chrome
 

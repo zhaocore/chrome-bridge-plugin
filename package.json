@@ -8,12 +8,14 @@
     "dev": "vite build --watch",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
-    "zip": "node scripts/zip.mjs"
+    "zip": "node scripts/zip.mjs",
+    "crx": "crx3 -o release/chrome-bridge-v$npm_package_version.crx -p release/key.pem dist"
   },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@types/chrome": "^0.1.39",
     "@types/node": "^25.9.1",
+    "crx3": "^2.0.0",
     "eslint": "^10.4.0",
     "globals": "^17.6.0",
     "typescript": "^5.7.0",
