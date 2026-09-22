@@ -5,7 +5,7 @@
  * 定时器（重连/健康检查）监听，以及 popup 页面的消息处理。
  */
 
-import { HEALTHCHECK_ALARM, RECONNECT_ALARM } from './protocol';
+import { HEALTHCHECK_ALARM, RECONNECT_ALARM, STORAGE_KEYS } from './protocol';
 import { executeTool, registerTools } from './tools';
 import { BridgeSocket } from './wsClient';
 
@@ -48,10 +48,15 @@ chrome.runtime.onMessage.addListener((message, _sender, sendResponse) => {
     try {
       switch (message.type) {
         case 'GET_STATUS':
-          sendResponse({
-            connected: bridge.isConnected(),
-            serverUrl: bridge.getServerUrl()
-          });
+          {
+            const stored = await chrome.storage.session.get(STORAGE_KEYS.lastDiagnostic);
+            const diagnostic = stored[STORAGE_KEYS.lastDiagnostic];
+            sendResponse({
+              connected: bridge.isConnected(),
+              serverUrl: bridge.getServerUrl(),
+              ...(typeof diagnostic === 'string' && diagnostic ? { diagnostic } : {})
+            });
+          }
           return;
         case 'CONNECT':
           if (typeof message.url !== 'string') {

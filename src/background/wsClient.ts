@@ -23,6 +23,19 @@ import {
 /** 工具执行器函数类型：接收工具名和参数，返回执行结果 */
 export type ToolExecutor = (name: string, args: ToolArgs) => Promise<ToolResult>;
 
+/** 获取持久化扩展实例 ID；首次运行时生成并保存。 */
+async function getOrCreateInstanceId(): Promise<string> {
+  const stored = await chrome.storage.local.get(STORAGE_KEYS.instanceId);
+  const existing = stored[STORAGE_KEYS.instanceId];
+  if (typeof existing === 'string' && existing.length > 0) {
+    return existing;
+  }
+
+  const instanceId = crypto.randomUUID();
+  await chrome.storage.local.set({ [STORAGE_KEYS.instanceId]: instanceId });
+  return instanceId;
+}
+
 /**
  * BridgeSocket — 管理与服务端之间的 WebSocket 连接生命周期。
  *
@@ -138,6 +151,7 @@ export class BridgeSocket {
     this.isDisconnecting = false;
     this.autoPortDiscovery = autoPortDiscovery;
     this.state = 'connecting';
+    const instanceId = await getOrCreateInstanceId();
 
     await chrome.storage.session.set({
       [STORAGE_KEYS.shouldReconnect]: true,
@@ -166,7 +180,9 @@ export class BridgeSocket {
           type: 'hello',
           payload: {
             extensionName: 'chrome-bridge',
-            extensionVersion: chrome.runtime.getManifest().version
+            extensionVersion: chrome.runtime.getManifest().version,
+            extensionId: chrome.runtime.id,
+            instanceId
           }
         });
       });

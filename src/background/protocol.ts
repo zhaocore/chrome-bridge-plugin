@@ -65,7 +65,9 @@ export const STORAGE_KEYS = {
   wsUrl: 'chrome_bridge_lite_ws_url',
   autoPortDiscovery: 'chrome_bridge_lite_auto_port_discovery',
   localUrl: 'chrome_bridge_lite_local_url',
-  targetTabId: 'chrome_bridge_lite_target_tab_id'
+  targetTabId: 'chrome_bridge_lite_target_tab_id',
+  instanceId: 'chrome_bridge_lite_instance_id',
+  lastDiagnostic: 'chrome_bridge_lite_last_diagnostic'
 } as const;
 
 /** JSON 值的递归类型定义 */

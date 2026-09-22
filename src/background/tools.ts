@@ -11,6 +11,7 @@ import {
   attachToTab,
   getActiveAttachedTabId,
   getTargetTab,
+  isCdpExtensionAccessDenied,
   sendCdp
 } from './cdp';
 import {
@@ -139,12 +140,104 @@ async function runTool(name: string, args: ToolArgs): Promise<ToolResult> {
     typeof args._tabId === 'number' &&
     name !== 'close_tab' &&
     name !== 'list_tabs' &&
-    name !== 'close_session'
+    name !== 'close_session' &&
+    name !== 'screenshot'
   ) {
     await attachToTab(args._tabId);
   }
 
   return tool.execute(args);
+}
+
+/**
+ * 通过浏览器 API 发起导航，并在主文档提交时立即附加 CDP。
+ * @param tabId 目标标签页 ID
+ * @param action 发起导航的浏览器 API 调用
+ * @param timeoutMs 等待主文档提交的超时时间
+ */
+async function navigateAndAttachAtCommit(
+  tabId: number,
+  requestedUrl: string,
+  action: () => Promise<unknown>,
+  timeoutMs: number
+): Promise<void> {
+  let settled = false;
+  let started = false;
+  let resolveCommit: () => void;
+  let rejectCommit: (error: Error) => void;
+  const expectedUrl = new URL(requestedUrl).href;
+
+  const committed = new Promise<void>((resolve, reject) => {
+    resolveCommit = resolve;
+    rejectCommit = reject;
+  });
+
+  const cleanup = (): void => {
+    chrome.webNavigation.onBeforeNavigate.removeListener(onBeforeNavigate);
+    chrome.webNavigation.onCommitted.removeListener(onCommitted);
+    globalThis.clearTimeout(timer);
+  };
+  const finish = (error?: Error): void => {
+    if (settled) return;
+    settled = true;
+    cleanup();
+    if (error) rejectCommit(error);
+    else resolveCommit();
+  };
+  const onBeforeNavigate = (details: chrome.webNavigation.WebNavigationBaseCallbackDetails): void => {
+    if (details.tabId !== tabId || details.frameId !== 0 || settled) return;
+    if (details.url === expectedUrl) started = true;
+  };
+  const onCommitted = (details: chrome.webNavigation.WebNavigationTransitionCallbackDetails): void => {
+    if (details.tabId !== tabId || details.frameId !== 0 || settled) return;
+    const isRequestedDocument = details.url === expectedUrl;
+    const isServerRedirect = details.transitionQualifiers.includes('server_redirect');
+    if (!started || (!isRequestedDocument && !isServerRedirect)) return;
+    void chrome.webNavigation.getFrame({ tabId, frameId: 0 }).then(async (frame): Promise<boolean> => {
+      if (settled || !frame) return false;
+      if (details.documentId && frame.documentId !== details.documentId) return false;
+      await attachToTab(tabId);
+      await sendCdp('Page.enable');
+      return true;
+    }).then(
+      (attached) => {
+        if (attached) finish();
+      },
+      (error: unknown) => {
+        const cause = error instanceof Error ? error : new Error(String(error));
+        finish(new Error(`navigate: CDP attach failed after document commit: ${cause.message}`, { cause }));
+      }
+    );
+  };
+  const timer = globalThis.setTimeout(() => {
+    finish(new Error(`navigate: document commit timeout after ${timeoutMs}ms`));
+  }, timeoutMs);
+
+  chrome.webNavigation.onBeforeNavigate.addListener(onBeforeNavigate);
+  chrome.webNavigation.onCommitted.addListener(onCommitted);
+  try {
+    await action();
+    await committed;
+  } catch (error) {
+    const cause = error instanceof Error ? error : new Error(String(error));
+    finish(cause);
+    await committed.catch(() => undefined);
+    throw cause;
+  }
+}
+
+/** CDP 预检受限时，通过浏览器导航重新建立可调试文档。 */
+async function recoverNavigationWithBrowserApi(
+  tabId: number,
+  url: string,
+  reload: boolean
+): Promise<void> {
+  await navigateAndAttachAtCommit(
+    tabId,
+    url,
+    () => reload ? chrome.tabs.reload(tabId) : chrome.tabs.update(tabId, { url }),
+    30_000
+  );
 }
 
 /** 附加到当前目标标签页并返回标签页对象 */
@@ -199,8 +292,18 @@ async function groupTab(tabId: number, session: string, title?: string): Promise
 /** 等待标签页加载完成，超时默认 30 秒 */
 function waitForLoad(tabId: number, timeoutMs = 30_000): Promise<void> {
   return new Promise((resolve, reject) => {
-    const isLoaded = (tab: chrome.tabs.Tab): boolean =>
-      tab.status === 'complete' && !!tab.url && tab.url !== 'about:blank';
+    const isLoaded = (tab: chrome.tabs.Tab): boolean => {
+      if (tab.status !== 'complete' || tab.pendingUrl || !tab.url) {
+        return false;
+      }
+
+      try {
+        const protocol = new URL(tab.url).protocol;
+        return protocol === 'http:' || protocol === 'https:';
+      } catch {
+        return false;
+      }
+    };
 
     const timer = globalThis.setTimeout(() => {
       chrome.tabs.onUpdated.removeListener(listener);
@@ -325,26 +428,33 @@ class NavigateTool implements Tool {
     const groupTitle = optionalString(args, 'group_title');
 
     if (newTab) {
-      const tab = await chrome.tabs.create({ url, active: false }); // 在后台打开新标签页
+      const tab = await chrome.tabs.create({ url: 'about:blank', active: false }); // 在后台打开新标签页
       if (!tab.id) throw new Error('navigate: created tab has no id.');
       if (session) await groupTab(tab.id, session, groupTitle);
+      await recoverNavigationWithBrowserApi(tab.id, url, false);
       await waitForLoad(tab.id);
-      await attachToTab(tab.id);
       return { success: true, url, tabId: tab.id };
     }
 
     let tab = await getTargetTab();
     if (!tab.id || tab.url?.startsWith('chrome://') || tab.url?.startsWith('edge://')) {
-      tab = await chrome.tabs.create({ url, active: true });
+      tab = await chrome.tabs.create({ url: 'about:blank', active: true });
       if (!tab.id) throw new Error('navigate: created tab has no id.');
+      await recoverNavigationWithBrowserApi(tab.id, url, false);
       await waitForLoad(tab.id);
-      await attachToTab(tab.id);
       return { success: true, url, tabId: tab.id };
     }
 
-    await attachToTab(tab.id);
-
     const sameUrl = tab.url === url || tab.url === `${url}/`;
+    try {
+      await attachToTab(tab.id);
+    } catch (error) {
+      if (!isCdpExtensionAccessDenied(error)) throw error;
+      await recoverNavigationWithBrowserApi(tab.id, url, sameUrl);
+      await waitForLoad(tab.id);
+      return { success: true, url, tabId: tab.id };
+    }
+
     let frameId: string | undefined;
 
     if (sameUrl) {
@@ -900,7 +1010,6 @@ class ScreenshotTool implements Tool {
   name = 'screenshot';
 
   async execute(args: ToolArgs): Promise<ToolResult> {
-    await attachCurrentTab();
     const format = optionalString(args, 'format') === 'jpeg' ? 'jpeg' : 'png';
     const selector = optionalString(args, 'selector');
     const options: Record<string, unknown> = { format };
@@ -909,28 +1018,78 @@ class ScreenshotTool implements Tool {
       options.quality = optionalNumber(args, 'quality') ?? 80;
     }
 
-    if (selector) {
-      const objectId = await objectIdForSelectorOrRef(selector, this.name);
-      await sendCdp('Runtime.callFunctionOn', {
-        objectId,
-        functionDeclaration: `function() { this.scrollIntoView({ block: 'center', inline: 'center' }); }`
-      });
-
-      const box = await sendCdp<CdpObject>('DOM.getBoxModel', { objectId });
-      const border = box.model?.border as number[] | undefined;
-      if (!border || border.length < 8) {
-        throw new Error('screenshot: element has no layout box');
+    if (!selector) {
+      const tab = typeof args._tabId === 'number'
+        ? await chrome.tabs.get(args._tabId)
+        : await getTargetTab();
+      if (!tab.id || tab.windowId === undefined) {
+        throw new Error('screenshot: target tab has no id or window.');
+      }
+      const [previousActiveTab] = await chrome.tabs.query({ active: true, windowId: tab.windowId });
+      const shouldRestore = previousActiveTab?.id !== undefined && previousActiveTab.id !== tab.id;
+      let captureError: unknown;
+      try {
+        if (!tab.active) await chrome.tabs.update(tab.id, { active: true });
+        const dataUrl = await chrome.tabs.captureVisibleTab(tab.windowId, {
+          format,
+          ...(format === 'jpeg' ? { quality: optionalNumber(args, 'quality') ?? 80 } : {})
+        });
+        const separator = dataUrl.indexOf(',');
+        if (separator < 0) throw new Error('screenshot: captureVisibleTab returned invalid data.');
+        const data = dataUrl.slice(separator + 1);
+        return { format, dataLength: data.length, data };
+      } catch (error) {
+        captureError = error;
+      } finally {
+        if (shouldRestore && previousActiveTab.id !== undefined) {
+          try {
+            await chrome.tabs.update(previousActiveTab.id, { active: true });
+          } catch (error) {
+            console.warn('[chrome-bridge] failed to restore active tab after screenshot', {
+              error,
+              tabId: previousActiveTab.id
+            });
+          }
+        }
       }
 
-      const xs = [border[0], border[2], border[4], border[6]];
-      const ys = [border[1], border[3], border[5], border[7]];
-      const x = Math.min(...xs);
-      const y = Math.min(...ys);
-      const width = Math.max(...xs) - x;
-      const height = Math.max(...ys) - y;
-
-      options.clip = { x, y, width, height, scale: 1 };
+      try {
+        await attachToTab(tab.id);
+        const result = await sendCdp<{ data: string }>('Page.captureScreenshot', options);
+        return { format, dataLength: result.data.length, data: result.data };
+      } catch (error) {
+        const primaryMessage = captureError instanceof Error ? captureError.message : String(captureError);
+        const fallbackMessage = error instanceof Error ? error.message : String(error);
+        throw new Error(
+          `screenshot: captureVisibleTab failed: ${primaryMessage}; ` +
+          `CDP Page.captureScreenshot fallback failed: ${fallbackMessage}`,
+          { cause: error }
+        );
+      }
     }
+
+    await attachCurrentTab();
+
+    const objectId = await objectIdForSelectorOrRef(selector, this.name);
+    await sendCdp('Runtime.callFunctionOn', {
+      objectId,
+      functionDeclaration: `function() { this.scrollIntoView({ block: 'center', inline: 'center' }); }`
+    });
+
+    const box = await sendCdp<CdpObject>('DOM.getBoxModel', { objectId });
+    const border = box.model?.border as number[] | undefined;
+    if (!border || border.length < 8) {
+      throw new Error('screenshot: element has no layout box');
+    }
+
+    const xs = [border[0], border[2], border[4], border[6]];
+    const ys = [border[1], border[3], border[5], border[7]];
+    const x = Math.min(...xs);
+    const y = Math.min(...ys);
+    const width = Math.max(...xs) - x;
+    const height = Math.max(...ys) - y;
+
+    options.clip = { x, y, width, height, scale: 1 };
 
     const result = await sendCdp<{ data: string }>('Page.captureScreenshot', options);
     return { format, dataLength: result.data.length, data: result.data };

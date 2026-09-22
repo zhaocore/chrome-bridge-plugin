@@ -12,6 +12,12 @@ import { STORAGE_KEYS } from './protocol';
 /** 已附加 debugger 的标签页 ID 集合 */
 const attachedTabIds = new Set<number>();
 
+const CDP_EXTENSION_ACCESS_DENIED =
+  'Cannot access a chrome-extension:// URL of different extension';
+
+/** 其他扩展 frame 阻止 CDP 时展示给用户的提示。 */
+export const EXTENSION_CONFLICT_MESSAGE = '与其他插件冲突，请关闭其他插件后重试';
+
 /** 当前活动附加的标签页 ID */
 let activeAttachedTabId: number | null = null;
 /** 上一次操作的目标标签页 ID（用于快速复用） */
@@ -81,19 +87,26 @@ chrome.tabs.onRemoved.addListener((tabId) => {
 });
 
 /** debugger 分离时清理对应的附加状态 */
-chrome.debugger.onDetach.addListener((source) => {
+chrome.debugger.onDetach.addListener((source, reason) => {
   if (!source.tabId) return;
   attachedTabIds.delete(source.tabId);
   if (activeAttachedTabId === source.tabId) activeAttachedTabId = null;
+  console.warn('[chrome-bridge] cdp detached', { tabId: source.tabId, reason });
 });
 
 /**
  * 附加 debugger 到指定标签页。
- * 如果已附加则直接设为活动标签页；否则先尝试分离（确保幂等），再重新附加。
+ * 如果已附加则直接设为活动标签页，否则建立新连接。
  * @param tabId 目标标签页 ID
  */
 export async function attachToTab(tabId: number): Promise<void> {
-  const tab = await chrome.tabs.get(tabId);
+  let tab: chrome.tabs.Tab;
+  try {
+    tab = await chrome.tabs.get(tabId);
+  } catch (error) {
+    const message = error instanceof Error ? error.message : String(error);
+    throw new Error(`attach: failed to read target tab ${tabId}: ${message}`, { cause: error });
+  }
   assertDebuggableTab(tab, 'attach');
   await rememberTargetTab(tabId);
 
@@ -102,18 +115,41 @@ export async function attachToTab(tabId: number): Promise<void> {
     return;
   }
 
-  // Chrome allows only one debugger attachment per tab. Detaching first makes
-  // reconnects deterministic when the worker was restarted or a previous tool failed.
   try {
-    await chrome.debugger.detach({ tabId });
-  } catch {
-    // The tab may not have been attached. That is fine.
+    await chrome.debugger.attach({ tabId }, '1.3');
+  } catch (error) {
+    const latestTab = await chrome.tabs.get(tabId).catch(() => tab);
+    const message = error instanceof Error ? error.message : String(error);
+    const diagnostic = message.includes(CDP_EXTENSION_ACCESS_DENIED)
+      ? `${message}；${EXTENSION_CONFLICT_MESSAGE}`
+      : message;
+    if (diagnostic !== message) {
+      try {
+        await chrome.storage.session.set({ [STORAGE_KEYS.lastDiagnostic]: EXTENSION_CONFLICT_MESSAGE });
+      } catch (storageError) {
+        console.error('[chrome-bridge] failed to save extension conflict diagnostic', { storageError, tabId });
+      }
+    }
+    throw new Error(
+      `attach: debugger attach failed for tab ${tabId} ` +
+        `(url=${latestTab.url ?? ''}, pendingUrl=${latestTab.pendingUrl ?? ''}): ${diagnostic}`,
+      { cause: error }
+    );
   }
-
-  await chrome.debugger.attach({ tabId }, '1.3');
   attachedTabIds.add(tabId);
   activeAttachedTabId = tabId;
+  try {
+    await chrome.storage.session.remove(STORAGE_KEYS.lastDiagnostic);
+  } catch (storageError) {
+    console.error('[chrome-bridge] failed to clear extension conflict diagnostic', { storageError, tabId });
+  }
   console.debug('[chrome-bridge] cdp attached', { tabId, url: tab.url });
+}
+
+/** 判断 Chrome 是否因其他扩展 frame 而拒绝 CDP 访问。 */
+export function isCdpExtensionAccessDenied(error: unknown): boolean {
+  const message = error instanceof Error ? error.message : String(error);
+  return message.includes(CDP_EXTENSION_ACCESS_DENIED);
 }
 
 /**

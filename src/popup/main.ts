@@ -26,6 +26,7 @@ if (!statusEl || !detailEl || !urlInput || !testButton || !connectButton || !dis
 type StatusResponse = {
   connected?: boolean;
   serverUrl?: string;
+  diagnostic?: string;
   error?: string;
 };
 
@@ -66,15 +67,20 @@ async function refreshStatus(): Promise<void> {
   }
 
   const connected = status.connected === true;
-  statusEl.textContent = connected ? '已连接' : '未连接';
-  statusEl.dataset.state = connected ? 'connected' : 'disconnected';
+  if (status.diagnostic) {
+    statusEl.textContent = status.diagnostic;
+    statusEl.dataset.state = 'error';
+  } else {
+    statusEl.textContent = connected ? '已连接' : '未连接';
+    statusEl.dataset.state = connected ? 'connected' : 'disconnected';
+  }
   if (status.serverUrl) {
     urlInput.value = status.serverUrl;
   } else if (!urlInput.value) {
     urlInput.value = DEFAULT_WS_URL;
   }
   renderDetail(status);
-}
+}q
 
 // 测试连接按钮：测试指定 URL 的 WebSocket 可达性
 testButton.addEventListener('click', async () => {
