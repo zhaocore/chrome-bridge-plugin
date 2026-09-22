@@ -64,7 +64,8 @@ export const STORAGE_KEYS = {
   shouldReconnect: 'chrome_bridge_lite_should_reconnect',
   wsUrl: 'chrome_bridge_lite_ws_url',
   autoPortDiscovery: 'chrome_bridge_lite_auto_port_discovery',
-  localUrl: 'chrome_bridge_lite_local_url'
+  localUrl: 'chrome_bridge_lite_local_url',
+  targetTabId: 'chrome_bridge_lite_target_tab_id'
 } as const;
 
 /** JSON 值的递归类型定义 */

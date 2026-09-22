@@ -7,6 +7,8 @@
 
 /// <reference types="chrome" />
 
+import { STORAGE_KEYS } from './protocol';
+
 /** 已附加 debugger 的标签页 ID 集合 */
 const attachedTabIds = new Set<number>();
 
@@ -15,11 +17,67 @@ let activeAttachedTabId: number | null = null;
 /** 上一次操作的目标标签页 ID（用于快速复用） */
 let lastTargetTabId: number | null = null;
 
+/** 验证标签页是可由 CDP 操作的普通网页。 */
+function assertDebuggableTab(tab: chrome.tabs.Tab, operation: string): void {
+  if (!tab.id) {
+    throw new Error(`${operation}: target tab has no id.`);
+  }
+
+  const url = tab.url;
+  if (!url) {
+    throw new Error(`${operation}: target tab ${tab.id} has no URL.`);
+  }
+
+  let protocol: string;
+  try {
+    protocol = new URL(url).protocol;
+  } catch {
+    throw new Error(`${operation}: target tab ${tab.id} has an invalid URL: ${url}`);
+  }
+
+  if (protocol !== 'http:' && protocol !== 'https:') {
+    throw new Error(
+      `${operation}: target tab ${tab.id} is not a web page: ${url}. ` +
+        'Open or select an http(s) page before running DOM or CDP tools.'
+    );
+  }
+}
+
+/** 从会话存储恢复后台目标标签页 ID。 */
+async function restoreTargetTabId(): Promise<number | null> {
+  if (lastTargetTabId !== null) {
+    return lastTargetTabId;
+  }
+
+  const stored = await chrome.storage.session.get(STORAGE_KEYS.targetTabId);
+  const tabId = stored[STORAGE_KEYS.targetTabId];
+  if (typeof tabId !== 'number' || !Number.isInteger(tabId) || tabId <= 0) {
+    return null;
+  }
+
+  lastTargetTabId = tabId;
+  return tabId;
+}
+
+/** 清除已关闭或不可访问标签页的持久化目标。 */
+async function clearRememberedTarget(tabId: number): Promise<void> {
+  const stored = await chrome.storage.session.get(STORAGE_KEYS.targetTabId);
+  const storedTabId = stored[STORAGE_KEYS.targetTabId];
+  if (lastTargetTabId === tabId) {
+    lastTargetTabId = null;
+  }
+  if (storedTabId === tabId) {
+    await chrome.storage.session.remove(STORAGE_KEYS.targetTabId);
+  }
+}
+
 /** 标签页关闭时清理对应的附加状态 */
 chrome.tabs.onRemoved.addListener((tabId) => {
   attachedTabIds.delete(tabId);
   if (activeAttachedTabId === tabId) activeAttachedTabId = null;
-  if (lastTargetTabId === tabId) lastTargetTabId = null;
+  void clearRememberedTarget(tabId).catch((error: unknown) => {
+    console.error('[chrome-bridge] failed to clear removed target tab', { error, tabId });
+  });
 });
 
 /** debugger 分离时清理对应的附加状态 */
@@ -35,6 +93,10 @@ chrome.debugger.onDetach.addListener((source) => {
  * @param tabId 目标标签页 ID
  */
 export async function attachToTab(tabId: number): Promise<void> {
+  const tab = await chrome.tabs.get(tabId);
+  assertDebuggableTab(tab, 'attach');
+  await rememberTargetTab(tabId);
+
   if (attachedTabIds.has(tabId)) {
     activeAttachedTabId = tabId;
     return;
@@ -51,6 +113,7 @@ export async function attachToTab(tabId: number): Promise<void> {
   await chrome.debugger.attach({ tabId }, '1.3');
   attachedTabIds.add(tabId);
   activeAttachedTabId = tabId;
+  console.debug('[chrome-bridge] cdp attached', { tabId, url: tab.url });
 }
 
 /**
@@ -66,6 +129,9 @@ export async function sendCdp<T = Record<string, unknown>>(
   if (activeAttachedTabId === null) {
     throw new Error('No tab attached. Attach a tab before sending CDP commands.');
   }
+  const tab = await chrome.tabs.get(activeAttachedTabId);
+  assertDebuggableTab(tab, method);
+  console.debug('[chrome-bridge] cdp command', { method, tabId: activeAttachedTabId, url: tab.url });
   const result = await chrome.debugger.sendCommand({ tabId: activeAttachedTabId }, method, params);
   return result as T;
 }
@@ -73,38 +139,48 @@ export async function sendCdp<T = Record<string, unknown>>(
 /**
  * 获取目标标签页：优先使用当前活动附加的标签页，
  * 其次尝试上一次操作的标签页，最后回退到当前窗口的活动标签页。
+ * 此处只做目标选择，不校验 URL 可调试性：允许 navigate 工具取得
+ * 特殊页面（chrome:// 等）标签后执行替换逻辑；校验由真正执行
+ * DOM/CDP 操作的 attachToTab/sendCdp 负责。
  * @returns 目标标签页对象
  */
 export async function getTargetTab(): Promise<chrome.tabs.Tab> {
   if (activeAttachedTabId !== null) {
+    let tab: chrome.tabs.Tab;
     try {
-      return await chrome.tabs.get(activeAttachedTabId);
+      tab = await chrome.tabs.get(activeAttachedTabId);
     } catch {
       attachedTabIds.delete(activeAttachedTabId);
       activeAttachedTabId = null;
+      return getTargetTab();
     }
+    return tab;
   }
 
-  if (lastTargetTabId !== null) {
+  const rememberedTabId = await restoreTargetTabId();
+  if (rememberedTabId !== null) {
+    let tab: chrome.tabs.Tab;
     try {
-      return await chrome.tabs.get(lastTargetTabId);
+      tab = await chrome.tabs.get(rememberedTabId);
     } catch {
-      lastTargetTabId = null;
+      await clearRememberedTarget(rememberedTabId);
+      return getTargetTab();
     }
+    return tab;
   }
 
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
-  if (!tab?.id) {
+  if (!tab) {
     throw new Error('No active tab found.');
   }
-
-  lastTargetTabId = tab.id;
+  await rememberTargetTab(tab.id!);
   return tab;
 }
 
 /** 记住上一次操作的目标标签页 ID，便于后续快速复用 */
-export function rememberTargetTab(tabId: number): void {
+export async function rememberTargetTab(tabId: number): Promise<void> {
   lastTargetTabId = tabId;
+  await chrome.storage.session.set({ [STORAGE_KEYS.targetTabId]: tabId });
 }
 
 /** 标记指定标签页为当前活动附加的标签页 */

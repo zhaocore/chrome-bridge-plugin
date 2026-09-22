@@ -11,8 +11,6 @@ import {
   attachToTab,
   getActiveAttachedTabId,
   getTargetTab,
-  markActiveAttached,
-  rememberTargetTab,
   sendCdp
 } from './cdp';
 import {
@@ -110,15 +108,28 @@ export function registerTools(): void {
   ].forEach((tool) => tools.set(tool.name, tool));
 }
 
+/** 工具执行串行队列：服务端会并发下发工具调用，串行化避免执行中途切换 CDP 目标标签页 */
+let toolExecutionQueue: Promise<unknown> = Promise.resolve();
+
 /**
  * 按名称执行工具。
+ * 所有调用经串行队列依次执行：并发执行会在 await 间隔中切换活动附加标签页，
+ * 导致 CDP 命令被发送到错误标签页。
  * 如果参数中包含 _tabId（且不是 close_tab/list_tabs/close_session），
  * 会先附加到指定标签页再执行工具。
  * @param name 工具名称
  * @param args 工具参数
  * @returns 工具执行结果
  */
-export async function executeTool(name: string, args: ToolArgs): Promise<ToolResult> {
+export function executeTool(name: string, args: ToolArgs): Promise<ToolResult> {
+  const execution = toolExecutionQueue.then(() => runTool(name, args));
+  // 队列节点吞掉错误，保证单个工具调用失败不会阻塞后续调用
+  toolExecutionQueue = execution.catch(() => undefined);
+  return execution;
+}
+
+/** 串行队列中的单次工具执行 */
+async function runTool(name: string, args: ToolArgs): Promise<ToolResult> {
   const tool = tools.get(name);
   if (!tool) {
     throw new Error(`Unknown tool: ${name}. Available: ${[...tools.keys()].join(', ')}`);
@@ -131,8 +142,6 @@ export async function executeTool(name: string, args: ToolArgs): Promise<ToolRes
     name !== 'close_session'
   ) {
     await attachToTab(args._tabId);
-    markActiveAttached(args._tabId);
-    delete args._tabId;
   }
 
   return tool.execute(args);
@@ -145,7 +154,6 @@ async function attachCurrentTab(): Promise<chrome.tabs.Tab> {
     throw new Error('Active tab has no id.');
   }
   await attachToTab(tab.id);
-  rememberTargetTab(tab.id);
   return tab;
 }
 
@@ -317,12 +325,11 @@ class NavigateTool implements Tool {
     const groupTitle = optionalString(args, 'group_title');
 
     if (newTab) {
-      const tab = await chrome.tabs.create({ url, active: true });
+      const tab = await chrome.tabs.create({ url, active: false }); // 在后台打开新标签页
       if (!tab.id) throw new Error('navigate: created tab has no id.');
-      rememberTargetTab(tab.id);
       if (session) await groupTab(tab.id, session, groupTitle);
-      await attachToTab(tab.id);
       await waitForLoad(tab.id);
+      await attachToTab(tab.id);
       return { success: true, url, tabId: tab.id };
     }
 
@@ -330,13 +337,12 @@ class NavigateTool implements Tool {
     if (!tab.id || tab.url?.startsWith('chrome://') || tab.url?.startsWith('edge://')) {
       tab = await chrome.tabs.create({ url, active: true });
       if (!tab.id) throw new Error('navigate: created tab has no id.');
-      rememberTargetTab(tab.id);
       await waitForLoad(tab.id);
+      await attachToTab(tab.id);
       return { success: true, url, tabId: tab.id };
     }
 
     await attachToTab(tab.id);
-    rememberTargetTab(tab.id);
 
     const sameUrl = tab.url === url || tab.url === `${url}/`;
     let frameId: string | undefined;
@@ -380,7 +386,6 @@ class FindTabTool implements Tool {
 
     if (session) await groupTab(tab.id, session);
     await attachToTab(tab.id);
-    rememberTargetTab(tab.id);
     return { success: true, url: tab.url ?? url, tabId: tab.id };
   }
 }
