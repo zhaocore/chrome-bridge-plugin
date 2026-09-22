@@ -5,5 +5,7 @@ build
 dist
 log
 temp
-release/
+# release 目录整体忽略，仅跟踪发布 zip 包（key.pem 仍由 *.pem 规则忽略）
+release/*
+!release/*.zip
 *.pem
